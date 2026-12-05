@@ -31,9 +31,15 @@ def wczytaj_env(sciezka: Path) -> dict:
 
 
 def polacz_z_baza() -> psycopg.Connection:
-    env = wczytaj_env(Path(__file__).resolve().parent.parent / ".env")
+    """Polaczenie z baza. Ustawienia: plik .env, a zmienne srodowiskowe POSTGRES_*
+    maja pierwszenstwo (tak dziala kontener kolektora: POSTGRES_HOST=db)."""
+    env = {}
+    plik_env = Path(__file__).resolve().parent.parent / ".env"
+    if plik_env.exists():
+        env.update(wczytaj_env(plik_env))
+    env.update({k: v for k, v in os.environ.items() if k.startswith("POSTGRES_")})
     return psycopg.connect(
-        host="localhost",
+        host=env.get("POSTGRES_HOST", "localhost"),
         port=int(env.get("POSTGRES_PORT", 5432)),
         user=env["POSTGRES_USER"],
         password=env["POSTGRES_PASSWORD"],

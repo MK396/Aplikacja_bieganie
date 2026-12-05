@@ -16,5 +16,20 @@ services:
       interval: 5s
       retries: 10
 
+  # Kolektor: co 15 min czujniki, co godzine tlo, po kazdym pobraniu przelicza IDW
+  collector:
+    build: ./scripts
+    container_name: aq_collector
+    depends_on:
+      db:
+        condition: service_healthy
+    environment:
+      POSTGRES_HOST: db          # w sieci Dockera baza jest pod nazwa uslugi
+      POSTGRES_PORT: "5432"      # port WEWNETRZNY kontenera, nie ten z .env
+      POSTGRES_USER: ${POSTGRES_USER}
+      POSTGRES_PASSWORD: ${POSTGRES_PASSWORD}
+      POSTGRES_DB: ${POSTGRES_DB}
+    restart: unless-stopped
+
 volumes:
   pgdata:
