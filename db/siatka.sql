@@ -17,6 +17,16 @@ ALTER TABLE stations
 CREATE INDEX IF NOT EXISTS stations_geom_2180_gist ON stations USING GIST (geom_2180);
 
 -- 2) Siatka punktow co 500 m w prostokacie obejmujacym Wroclaw (w metrach, EPSG:2180).
+--    Numery punktow (grid_id) powstaja od nowa, wiec stare oszacowanie (grid_pm) jest
+--    nieaktualne - czyscimy je; kolektor wypelni je przy najblizszym cyklu.
+DO $$
+BEGIN
+    IF to_regclass('grid_pm') IS NOT NULL THEN
+        TRUNCATE grid_pm;
+    END IF;
+END
+$$;
+
 DROP TABLE IF EXISTS grid_points;
 
 CREATE TABLE grid_points (

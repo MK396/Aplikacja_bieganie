@@ -12,11 +12,14 @@ CREATE TABLE stations (
     external_id  TEXT NOT NULL,                -- numer czujnika w systemie zrodla
     name         TEXT,                         -- opcjonalna nazwa
     geom         geometry(Point, 4326) NOT NULL, -- polozenie (lon, lat)
+    -- to samo polozenie w METRACH (EPSG:2180), liczone automatycznie - do odleglosci
+    geom_2180    geometry(Point, 2180) GENERATED ALWAYS AS (ST_Transform(geom, 2180)) STORED,
     UNIQUE (source, external_id)               -- ten sam czujnik nie moze wystapic 2 razy
 );
 
--- Indeks przestrzenny GIST: przyspiesza zapytania "co jest w poblizu"
+-- Indeksy przestrzenne GIST: przyspieszaja zapytania "co jest w poblizu"
 CREATE INDEX stations_geom_gist ON stations USING GIST (geom);
+CREATE INDEX stations_geom_2180_gist ON stations USING GIST (geom_2180);
 
 -- ---------------------------------------------------------------
 -- POMIARY: co czujnik zmierzyl i kiedy (jeden wiersz = jeden odczyt)
