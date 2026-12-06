@@ -84,14 +84,15 @@ class WynikTrasy:
 class SilnikRoutingu:
     """Trzyma w pamieci graf OSM Wroclawia z przypisanymi wartosciami PM2.5/PM10 z bazy."""
 
-    def __init__(self, G: nx.MultiDiGraph | None = None, uzyj_ml: bool = True):
+    def __init__(self, G: nx.MultiDiGraph | None = None, odfiltruj_awarie: bool = True):
         self.G = G if G is not None else wczytaj_lub_pobierz_graf()
         self._zbuduj_indeks_wezlow()
         self._oznacz_typy_drog()
         self.siatka_aktywna: list[dict] = []
-        self.czujniki_poprawne: list[dict] = []
-        self.czujniki_odrzucone: list[dict] = []
-        self.odswiez_jakosc_powietrza(uzyj_ml=uzyj_ml)
+        self.czujniki_sprawne: list[dict] = []
+        self.czujniki_ostrzezenia: list[dict] = []
+        self.czujniki_awarie: list[dict] = []
+        self.odswiez_jakosc_powietrza(odfiltruj_awarie=odfiltruj_awarie)
 
     def _zbuduj_indeks_wezlow(self) -> None:
         self._node_ids = list(self.G.nodes())
@@ -112,17 +113,17 @@ class SilnikRoutingu:
         _, idx = self._node_tree.query([x, y])
         return self._node_ids[int(idx)]
 
-    def odswiez_jakosc_powietrza(self, uzyj_ml: bool = True) -> int:
-        """Pobiera siatke PM2.5 (domyslnie oczyszczona z anomalii i skorygowana cechami OSM)
+    def odswiez_jakosc_powietrza(self, odfiltruj_awarie: bool = True) -> int:
+        """Pobiera siatke PM2.5 (domyslnie IDW po wykluczeniu wylacznie twardych awarii <1 ug/m3)
         i przypisuje PM2.5/PM10 kazdej krawedzi grafu."""
         t0 = time.perf_counter()
-        if uzyj_ml:
-            from ml_model import oszacuj_siatke_ml
-            siatka, self.czujniki_poprawne, self.czujniki_odrzucone = oszacuj_siatke_ml()
-            tryb = f"ML (oczyszczono {len(self.czujniki_odrzucone)} anomalii + OSM LUR)"
+        if odfiltruj_awarie:
+            from ml_model import pobierz_oczyszczona_siatke
+            siatka, self.czujniki_sprawne, self.czujniki_ostrzezenia, self.czujniki_awarie = pobierz_oczyszczona_siatke()
+            tryb = f"IDW bez {len(self.czujniki_awarie)} awarii"
         else:
             siatka = pobierz_siatke_pm()
-            tryb = "SQL IDW"
+            tryb = "surowe SQL IDW"
         self.siatka_aktywna = siatka
         g_lats = np.array([p["lat"] for p in siatka], dtype=np.float64)
         g_lons = np.array([p["lon"] for p in siatka], dtype=np.float64)
