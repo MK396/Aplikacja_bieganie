@@ -84,11 +84,14 @@ class WynikTrasy:
 class SilnikRoutingu:
     """Trzyma w pamieci graf OSM Wroclawia z przypisanymi wartosciami PM2.5/PM10 z bazy."""
 
-    def __init__(self, G: nx.MultiDiGraph | None = None):
+    def __init__(self, G: nx.MultiDiGraph | None = None, uzyj_ml: bool = True):
         self.G = G if G is not None else wczytaj_lub_pobierz_graf()
         self._zbuduj_indeks_wezlow()
         self._oznacz_typy_drog()
-        self.odswiez_jakosc_powietrza()
+        self.siatka_aktywna: list[dict] = []
+        self.czujniki_poprawne: list[dict] = []
+        self.czujniki_odrzucone: list[dict] = []
+        self.odswiez_jakosc_powietrza(uzyj_ml=uzyj_ml)
 
     def _zbuduj_indeks_wezlow(self) -> None:
         self._node_ids = list(self.G.nodes())
@@ -109,10 +112,18 @@ class SilnikRoutingu:
         _, idx = self._node_tree.query([x, y])
         return self._node_ids[int(idx)]
 
-    def odswiez_jakosc_powietrza(self) -> int:
-        """Pobiera aktualna siatke grid_pm z bazy i przypisuje PM2.5/PM10 kazdej krawedzi grafu."""
+    def odswiez_jakosc_powietrza(self, uzyj_ml: bool = True) -> int:
+        """Pobiera siatke PM2.5 (domyslnie oczyszczona z anomalii i skorygowana cechami OSM)
+        i przypisuje PM2.5/PM10 kazdej krawedzi grafu."""
         t0 = time.perf_counter()
-        siatka = pobierz_siatke_pm()
+        if uzyj_ml:
+            from ml_model import oszacuj_siatke_ml
+            siatka, self.czujniki_poprawne, self.czujniki_odrzucone = oszacuj_siatke_ml()
+            tryb = f"ML (oczyszczono {len(self.czujniki_odrzucone)} anomalii + OSM LUR)"
+        else:
+            siatka = pobierz_siatke_pm()
+            tryb = "SQL IDW"
+        self.siatka_aktywna = siatka
         g_lats = np.array([p["lat"] for p in siatka], dtype=np.float64)
         g_lons = np.array([p["lon"] for p in siatka], dtype=np.float64)
         gx, gy = latlon_na_metry(g_lats, g_lons)
@@ -141,7 +152,7 @@ class SilnikRoutingu:
 
         dt = time.perf_counter() - t0
         print(
-            f"[routing] Przypisano PM2.5 ({g_pm25.min():.1f}..{g_pm25.max():.1f} ug/m3) "
+            f"[routing] Przypisano PM2.5 [{tryb}] ({g_pm25.min():.1f}..{g_pm25.max():.1f} ug/m3) "
             f"z {len(siatka)} punktow siatki do {len(edges)} krawedzi w {dt:.2f} s"
         )
         return len(siatka)

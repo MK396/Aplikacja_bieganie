@@ -1,5 +1,6 @@
 """Generuje interaktywna mape HTML (Leaflet) z porownaniem tras biegowych
-(najkrotsza vs najzdrowsza oraz petla biegowa) na tle aktualnej siatki PM2.5 z PostGIS.
+na tle oczyszczonej przez ML siatki PM2.5, z warstwa odrzuconych anomalii czujnikow
+oraz wykresem 24-godzinnej prognozy ML (HistGradientBoosting).
 
 Zapisuje wynik do /output/mapa_tras.html (na hoscie: Aplikacja_bieganie/output/mapa_tras.html).
 Uruchomienie w Dockerze:
@@ -10,11 +11,12 @@ import os
 from pathlib import Path
 from zoneinfo import ZoneInfo
 
-from db import pobierz_czujniki, pobierz_granice_miasta, pobierz_siatke_pm
+from db import pobierz_granice_miasta
 from routing import SilnikRoutingu, WynikTrasy, wypisz_porownanie
 
 OUTPUT_DIR = Path(os.environ.get("ML_OUTPUT_DIR", "/output"))
 PLIK_WYJSCIOWY = OUTPUT_DIR / "mapa_tras.html"
+PLIK_RAPORTU_ML = OUTPUT_DIR / "raport_ml.json"
 
 
 def _serializuj_trase(w: WynikTrasy) -> dict:
@@ -32,8 +34,18 @@ def _serializuj_trase(w: WynikTrasy) -> dict:
     }
 
 
+def _wczytaj_prognoze_24h(aktualne_pm25: float | None = None) -> list[dict]:
+    if PLIK_RAPORTU_ML.exists():
+        rap = json.loads(PLIK_RAPORTU_ML.read_text(encoding="utf-8"))
+        prog = rap.get("model_czasowo_przestrzenny", {}).get("prognoza_24h")
+        if prog:
+            return prog
+    from ml_model import trenuj_i_ocen_model_czasowy
+    return trenuj_i_ocen_model_czasowy(51.1094, 17.0598, aktualne_pm25_cel=aktualne_pm25)["prognoza_24h"]
+
+
 def wygeneruj_mape() -> Path:
-    silnik = SilnikRoutingu()
+    silnik = SilnikRoutingu(uzyj_ml=True)
 
     scenariusze_def = [
         ("WIT PWr -> Park Poludniowy (~6 km)", "ab", (51.1094, 17.0598), (51.0775, 17.0110)),
@@ -60,10 +72,10 @@ def wygeneruj_mape() -> Path:
         })
 
     granica = pobierz_granice_miasta()
-    siatka_raw = pobierz_siatke_pm()
-    czujniki_raw = pobierz_czujniki()
+    siatka_raw = silnik.siatka_aktywna
+    prognoza_24h = _wczytaj_prognoze_24h()
 
-    czas = max((p["computed_at"] for p in siatka_raw if p["computed_at"]), default=None)
+    czas = max((p["computed_at"] for p in siatka_raw if p.get("computed_at")), default=None)
     czas_str = czas.astimezone(ZoneInfo("Europe/Warsaw")).strftime("%Y-%m-%d %H:%M") if czas else "-"
 
     dane = {
@@ -74,25 +86,37 @@ def wygeneruj_mape() -> Path:
                 "lat": round(p["lat"], 5),
                 "lon": round(p["lon"], 5),
                 "pm25": round(p["pm25"], 1),
+                "pm25_sql": round(p.get("pm25_sql", p["pm25"]), 1),
                 "w": round(p["bg_weight"], 2),
             }
             for p in siatka_raw
         ],
         "czujniki": [
             {
-                "id": c["external_id"],
+                "id": c["id"],
                 "lat": round(c["lat"], 5),
                 "lon": round(c["lon"], 5),
                 "pm25": round(c["pm25"], 1),
             }
-            for c in czujniki_raw
+            for c in silnik.czujniki_poprawne
         ],
+        "anomalie": [
+            {
+                "id": c["id"],
+                "lat": round(c["lat"], 5),
+                "lon": round(c["lon"], 5),
+                "pm25": round(c["pm25"], 1),
+                "powod": c["powod"],
+            }
+            for c in silnik.czujniki_odrzucone
+        ],
+        "prognoza_24h": prognoza_24h,
         "scenariusze": scenariusze,
     }
 
     PLIK_WYJSCIOWY.parent.mkdir(parents=True, exist_ok=True)
     PLIK_WYJSCIOWY.write_text(SZABLON.replace("__DANE__", json.dumps(dane)), encoding="utf-8")
-    print(f"\n[mapa_tras] Zapisano interaktywna mape: {PLIK_WYJSCIOWY}")
+    print(f"\n[mapa_tras] Zapisano zaktualizowana mape: {PLIK_WYJSCIOWY}")
     return PLIK_WYJSCIOWY
 
 
@@ -107,30 +131,34 @@ SZABLON = """<!DOCTYPE html>
     * { box-sizing: border-box; font-family: system-ui, -apple-system, sans-serif; }
     html, body { height: 100%; margin: 0; display: flex; }
     #panel {
-      width: 340px; padding: 16px; background: #0f172a; color: #f1f5f9;
-      overflow-y: auto; display: flex; flex-direction: column; gap: 12px;
+      width: 365px; padding: 14px; background: #0f172a; color: #f1f5f9;
+      overflow-y: auto; display: flex; flex-direction: column; gap: 11px;
     }
     #mapa { flex: 1; height: 100%; }
     h2 { margin: 0; font-size: 18px; color: #38bdf8; }
     .sub { font-size: 12px; color: #94a3b8; }
     .btn {
-      width: 100%; text-align: left; padding: 10px 12px; border-radius: 8px;
+      width: 100%; text-align: left; padding: 9px 11px; border-radius: 8px;
       border: 1px solid #334155; background: #1e293b; color: #e2e8f0;
-      cursor: pointer; font-size: 13px; transition: background 0.15s;
+      cursor: pointer; font-size: 12.5px; transition: background 0.15s;
     }
     .btn:hover { background: #334155; }
     .btn.active { border-color: #22c55e; background: #14532d; color: #fff; font-weight: 600; }
-    .card { background: #1e293b; border-radius: 8px; padding: 12px; font-size: 13px; }
+    .card { background: #1e293b; border-radius: 8px; padding: 11px; font-size: 12.5px; }
     table { width: 100%; border-collapse: collapse; margin-top: 6px; font-size: 12px; }
-    th, td { padding: 5px 4px; border-bottom: 1px solid #334155; text-align: right; }
+    th, td { padding: 4.5px 4px; border-bottom: 1px solid #334155; text-align: right; }
     th:first-child, td:first-child { text-align: left; }
     .badge-good { color: #4ade80; font-weight: 700; }
     .badge-bad { color: #f87171; font-weight: 700; }
     .gpx-btn {
-      margin-top: 10px; width: 100%; padding: 8px; border: none; border-radius: 6px;
+      margin-top: 9px; width: 100%; padding: 7px; border: none; border-radius: 6px;
       background: #0284c7; color: #fff; font-weight: 600; cursor: pointer;
     }
     .gpx-btn:hover { background: #0369a1; }
+    .bars { display: flex; align-items: flex-end; gap: 3px; height: 64px; margin-top: 8px; padding-top: 6px; }
+    .bar-wrap { flex: 1; display: flex; flex-direction: column; align-items: center; height: 100%; justify-content: flex-end; }
+    .bar { width: 100%; border-radius: 3px 3px 0 0; min-height: 4px; }
+    .bar-lbl { font-size: 9px; color: #94a3b8; margin-top: 3px; }
     .legenda { background: white; padding: 8px 10px; line-height: 1.5; border-radius: 6px; color: #111; font-size: 12px; }
     .legenda i { display: inline-block; width: 12px; height: 12px; margin-right: 6px; vertical-align: middle; }
   </style>
@@ -138,21 +166,24 @@ SZABLON = """<!DOCTYPE html>
 <body>
   <div id="panel">
     <div>
-      <h2>Zdrowe Trasy Biegowe</h2>
-      <div class="sub">Wroclaw &bull; OSM + PostGIS PM2.5<br>Dane z: <span id="czas"></span></div>
+      <h2>Zdrowe Trasy Biegowe (ML/Alg)</h2>
+      <div class="sub">OSM + Filtr anomalii ML + GBDT 24h<br>Stan bazy: <span id="czas"></span></div>
     </div>
-    <div id="scenariusze" style="display:flex;flex-direction:column;gap:6px;"></div>
+    <div id="scenariusze" style="display:flex;flex-direction:column;gap:5px;"></div>
     <div class="card" id="statystyki"></div>
-    <div class="card" style="font-size:12px;color:#cbd5e1;">
-      <b>Legenda tras:</b><br>
+    <div class="card" id="prognozaCard"></div>
+    <div class="card" style="font-size:11.5px;color:#cbd5e1;">
+      <b>Warstwy i oznaczenia:</b><br>
       <span style="color:#ef4444;font-weight:700;">&#9473;&#9473;</span> Trasa najkrotsza / bazowa (&lambda;=0)<br>
-      <span style="color:#22c55e;font-weight:700;">&#9473;&#9473;</span> Trasa najzdrowsza (&lambda;=5 + parki/sciezki)
+      <span style="color:#22c55e;font-weight:700;">&#9473;&#9473;</span> Trasa najzdrowsza (&lambda;=5 + parki)<br>
+      <span style="color:#d946ef;font-weight:700;">&#10006;</span> Odrzucona anomalia czujnika (<span id="nAnom">0</span> szt.)
     </div>
   </div>
   <div id="mapa"></div>
 <script>
   const dane = __DANE__;
   document.getElementById('czas').textContent = dane.czas;
+  document.getElementById('nAnom').textContent = dane.anomalie.length;
 
   const mapa = L.map('mapa').setView([51.105, 17.04], 13);
   L.tileLayer('https://tile.openstreetmap.org/{z}/{x}/{y}.png', {
@@ -174,23 +205,60 @@ SZABLON = """<!DOCTYPE html>
     const krycie = 0.48 - 0.25 * (p.w || 0);
     L.circle([p.lat, p.lon], {
       radius: 260, stroke: false, fillColor: kolor(p.pm25), fillOpacity: krycie
-    }).addTo(warstwaSmog).bindPopup('PM2.5: <b>' + p.pm25 + ' &micro;g/m&sup3;</b>');
+    }).addTo(warstwaSmog).bindPopup(
+      '<b>PM2.5 (ML + OSM): ' + p.pm25 + ' &micro;g/m&sup3;</b><br>' +
+      '<small>Surowe SQL IDW: ' + p.pm25_sql + ' &micro;g/m&sup3;</small>'
+    );
   });
 
-  const warstwaCzujniki = L.layerGroup();
+  const warstwaCzujniki = L.layerGroup().addTo(mapa);
   dane.czujniki.forEach(c => {
     L.circleMarker([c.lat, c.lon], {
       radius: 5, color: '#0f172a', weight: 1.5, fillColor: kolor(c.pm25), fillOpacity: 1
-    }).addTo(warstwaCzujniki).bindPopup('<b>Czujnik #' + c.id + '</b><br>PM2.5: ' + c.pm25 + ' &micro;g/m&sup3;');
+    }).addTo(warstwaCzujniki).bindPopup('<b>Czujnik #' + c.id + ' (OK)</b><br>PM2.5: ' + c.pm25 + ' &micro;g/m&sup3;');
+  });
+
+  const warstwaAnomalie = L.layerGroup().addTo(mapa);
+  dane.anomalie.forEach(a => {
+    L.circleMarker([a.lat, a.lon], {
+      radius: 8, color: '#d946ef', weight: 2.5, dashArray: '3 3', fillColor: '#1e1b4b', fillOpacity: 0.9
+    }).addTo(warstwaAnomalie).bindPopup(
+      '<b style="color:#c026d3;">ODRZUCONA ANOMALIA #' + a.id + '</b><br>' +
+      'Surowy odczyt: <b>' + a.pm25 + ' &micro;g/m&sup3;</b><br>' +
+      '<small>' + a.powod + '</small>'
+    );
   });
 
   L.control.layers(null, {
-    'Siatka PM2.5 (IDW + Open-Meteo)': warstwaSmog,
-    'Czujniki Sensor.Community': warstwaCzujniki
+    'Siatka PM2.5 (ML + cechy OSM)': warstwaSmog,
+    'Poprawne czujniki': warstwaCzujniki,
+    'Odrzucone anomalie ML': warstwaAnomalie
   }).addTo(mapa);
 
+  // Render wykresu 24h prognozy ML
+  if (dane.prognoza_24h && dane.prognoza_24h.length) {
+    const p24 = dane.prognoza_24h.slice(0, 24);
+    const maxV = Math.max(...p24.map(x => x.pm25_ml), 25);
+    const best = p24.reduce((a, b) => a.pm25_ml <= b.pm25_ml ? a : b);
+    const barsHtml = p24.map((x, idx) => {
+      const hPct = Math.max(8, Math.round((x.pm25_ml / maxV) * 100));
+      const lbl = (idx % 4 === 0) ? x.godzina_etykieta.slice(0, 2) : '';
+      const border = (x.czas_lokalny === best.czas_lokalny) ? 'outline:2px solid #fff;' : '';
+      return `<div class="bar-wrap" title="${x.czas_lokalny}: ${x.pm25_ml} ug/m3 (temp ${x.temp_c} C)">
+        <div class="bar" style="height:${hPct}%;background:${kolor(x.pm25_ml)};${border}"></div>
+        <div class="bar-lbl">${lbl}</div>
+      </div>`;
+    }).join('');
+    document.getElementById('prognozaCard').innerHTML = `
+      <b>Prognoza ML na 24h (HistGradientBoosting)</b>
+      <div style="font-size:11.5px;color:#cbd5e1;margin-top:3px;">
+        Najlepsza pora: <span class="badge-good">${best.czas_lokalny.slice(11)} (${best.pm25_ml} &micro;g/m&sup3;)</span>
+      </div>
+      <div class="bars">${barsHtml}</div>
+    `;
+  }
+
   const warstwaTrasy = L.layerGroup().addTo(mapa);
-  let aktywny = 0;
 
   function pobierzGPX(trasa, nazwa) {
     const pts = trasa.coords.map(c => `      <trkpt lat="${c[0]}" lon="${c[1]}"></trkpt>`).join('\\n');
@@ -208,15 +276,14 @@ ${pts}
   }
 
   function pokazScenariusz(idx) {
-    aktywny = idx;
     document.querySelectorAll('.btn').forEach((b, i) => b.classList.toggle('active', i === idx));
     warstwaTrasy.clearLayers();
     const s = dane.scenariusze[idx];
 
-    const liniaBaza = L.polyline(s.baza.coords, {
+    L.polyline(s.baza.coords, {
       color: '#ef4444', weight: 4.5, opacity: 0.85, dashArray: '8 6'
     }).addTo(warstwaTrasy);
-    const liniaZdrowa = L.polyline(s.zdrowa.coords, {
+    L.polyline(s.zdrowa.coords, {
       color: '#16a34a', weight: 5.5, opacity: 0.95
     }).addTo(warstwaTrasy);
 
@@ -239,7 +306,7 @@ ${pts}
     document.getElementById('statystyki').innerHTML = `
       <b>${s.nazwa}</b>
       <table>
-        <tr><th>Metryka</th><th>Bazowa</th><th>Zdrowa</th></tr>
+        <tr><th>Metryka</th><th>Bazowa</th><th>Zdrowa (ML)</th></tr>
         <tr><td>Dystans</td><td>${s.baza.dystans_km} km</td><td>${s.zdrowa.dystans_km} km (${dDist >= 0 ? '+' : ''}${dDist.toFixed(1)}%)</td></tr>
         <tr><td>Czas (6:00/km)</td><td>${s.baza.czas_min} min</td><td>${s.zdrowa.czas_min} min</td></tr>
         <tr><td>Sr. PM2.5</td><td>${s.baza.sr_pm25} &micro;g/m&sup3;</td><td>${s.zdrowa.sr_pm25} &micro;g/m&sup3;</td></tr>
