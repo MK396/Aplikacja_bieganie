@@ -1,0 +1,293 @@
+"""Silnik wyznaczania tras biegowych z uwzglednieniem jakosci powietrza (PM2.5 z PostGIS).
+
+Funkcja kosztu krawedzi e:
+    cost(e) = length(e) * (1 + lambda * (pm25(e) / PM25_REF))
+
+gdzie:
+  - lambda = 0.0 -> klasyczna najkrotsza trasa,
+  - lambda > 0.0 -> preferowanie odcinkow o nizszym stezeniu PM2.5.
+"""
+import math
+import time
+from dataclasses import dataclass
+
+import networkx as nx
+import numpy as np
+from scipy.spatial import cKDTree
+
+from db import pobierz_siatke_pm
+from graph import wczytaj_lub_pobierz_graf
+
+# Lokalna projekcja metryczna wokol centrum Wroclawia (dokladnosc <0.5% w granicach miasta)
+REF_LAT = 51.11
+REF_LON = 17.03
+M_PER_DEG_LAT = 111320.0
+M_PER_DEG_LON = 111320.0 * math.cos(math.radians(REF_LAT))
+
+PM25_REF = 25.0          # prog referencyjny PM2.5 [ug/m3] do normalizacji kary za smog
+DEFAULT_PACE_MIN_KM = 6.0  # domyslne tempo biegu: 6:00 min/km
+
+
+def latlon_na_metry(lat: np.ndarray | float, lon: np.ndarray | float) -> tuple:
+    x = (lon - REF_LON) * M_PER_DEG_LON
+    y = (lat - REF_LAT) * M_PER_DEG_LAT
+    return x, y
+
+
+@dataclass
+class WynikTrasy:
+    etykieta: str
+    lam: float
+    dystans_m: float
+    czas_min: float
+    sr_pm25: float
+    sr_pm10: float
+    max_pm25: float
+    ekspozycja_pm25: float   # suma (dlugosc_km * pm25) [km * ug/m3]
+    sr_bg_weight: float
+    wezly: list[int]
+    wspolrzedne: list[tuple[float, float]]  # [(lat, lon), ...]
+
+
+class SilnikRoutingu:
+    """Trzyma w pamieci graf OSM Wroclawia z przypisanymi wartosciami PM2.5/PM10 z bazy."""
+
+    def __init__(self, G: nx.MultiDiGraph | None = None):
+        self.G = G if G is not None else wczytaj_lub_pobierz_graf()
+        self._zbuduj_indeks_wezlow()
+        self.odswiez_jakosc_powietrza()
+
+    def _zbuduj_indeks_wezlow(self) -> None:
+        self._node_ids = list(self.G.nodes())
+        lats = np.array([self.G.nodes[n]["y"] for n in self._node_ids], dtype=np.float64)
+        lons = np.array([self.G.nodes[n]["x"] for n in self._node_ids], dtype=np.float64)
+        xs, ys = latlon_na_metry(lats, lons)
+        self._node_xy = np.column_stack([xs, ys])
+        self._node_tree = cKDTree(self._node_xy)
+
+    def najblizszy_wezel(self, lat: float, lon: float) -> int:
+        x, y = latlon_na_metry(lat, lon)
+        _, idx = self._node_tree.query([x, y])
+        return self._node_ids[int(idx)]
+
+    def odswiez_jakosc_powietrza(self) -> int:
+        """Pobiera aktualna siatke grid_pm z bazy i przypisuje PM2.5/PM10 kazdej krawedzi grafu."""
+        t0 = time.perf_counter()
+        siatka = pobierz_siatke_pm()
+        g_lats = np.array([p["lat"] for p in siatka], dtype=np.float64)
+        g_lons = np.array([p["lon"] for p in siatka], dtype=np.float64)
+        gx, gy = latlon_na_metry(g_lats, g_lons)
+        grid_tree = cKDTree(np.column_stack([gx, gy]))
+
+        g_pm25 = np.array([p["pm25"] for p in siatka], dtype=np.float64)
+        g_pm10 = np.array([p["pm10"] for p in siatka], dtype=np.float64)
+        g_bg = np.array([p["bg_weight"] for p in siatka], dtype=np.float64)
+
+        edges = list(self.G.edges(keys=True, data=True))
+        mid_lats = np.empty(len(edges), dtype=np.float64)
+        mid_lons = np.empty(len(edges), dtype=np.float64)
+        nodes = self.G.nodes
+        for i, (u, v, _, _) in enumerate(edges):
+            mid_lats[i] = 0.5 * (nodes[u]["y"] + nodes[v]["y"])
+            mid_lons[i] = 0.5 * (nodes[u]["x"] + nodes[v]["x"])
+
+        ex, ey = latlon_na_metry(mid_lats, mid_lons)
+        _, nearest_idx = grid_tree.query(np.column_stack([ex, ey]))
+
+        for i, (_, _, _, data) in enumerate(edges):
+            idx = int(nearest_idx[i])
+            data["pm25"] = float(g_pm25[idx])
+            data["pm10"] = float(g_pm10[idx])
+            data["bg_weight"] = float(g_bg[idx])
+
+        dt = time.perf_counter() - t0
+        print(
+            f"[routing] Przypisano PM2.5 ({g_pm25.min():.1f}..{g_pm25.max():.1f} ug/m3) "
+            f"z {len(siatka)} punktow siatki do {len(edges)} krawedzi w {dt:.2f} s"
+        )
+        return len(siatka)
+
+    def _ustaw_koszty(self, lam: float) -> None:
+        for _, _, _, data in self.G.edges(keys=True, data=True):
+            data["cost"] = data["length"] * (1.0 + lam * (data["pm25"] / PM25_REF))
+
+    def _policz_metryki(self, wezly: list[int], lam: float, etykieta: str) -> WynikTrasy:
+        total_len = 0.0
+        sum_pm25 = 0.0
+        sum_pm10 = 0.0
+        sum_bg = 0.0
+        max_pm25 = 0.0
+
+        for u, v in zip(wezly[:-1], wezly[1:]):
+            edge_dict = self.G.get_edge_data(u, v)
+            best_edge = min(edge_dict.values(), key=lambda d: d.get("cost", d["length"]))
+            length = best_edge["length"]
+            pm25 = best_edge["pm25"]
+            pm10 = best_edge["pm10"]
+            bg = best_edge["bg_weight"]
+
+            total_len += length
+            sum_pm25 += length * pm25
+            sum_pm10 += length * pm10
+            sum_bg += length * bg
+            if pm25 > max_pm25:
+                max_pm25 = pm25
+
+        sr_pm25 = sum_pm25 / total_len if total_len > 0 else 0.0
+        sr_pm10 = sum_pm10 / total_len if total_len > 0 else 0.0
+        sr_bg = sum_bg / total_len if total_len > 0 else 0.0
+        ekspozycja = sum_pm25 / 1000.0  # km * ug/m3
+        czas_min = (total_len / 1000.0) * DEFAULT_PACE_MIN_KM
+        wspolrzedne = [(self.G.nodes[n]["y"], self.G.nodes[n]["x"]) for n in wezly]
+
+        return WynikTrasy(
+            etykieta=etykieta,
+            lam=lam,
+            dystans_m=total_len,
+            czas_min=czas_min,
+            sr_pm25=sr_pm25,
+            sr_pm10=sr_pm10,
+            max_pm25=max_pm25,
+            ekspozycja_pm25=ekspozycja,
+            sr_bg_weight=sr_bg,
+            wezly=wezly,
+            wspolrzedne=wspolrzedne,
+        )
+
+    def wyznacz_trase(
+        self,
+        start_lat: float,
+        start_lon: float,
+        end_lat: float,
+        end_lon: float,
+        lam: float = 0.0,
+        etykieta: str | None = None,
+    ) -> WynikTrasy:
+        """Wyznacza trase A -> B dla zadanej wagi kary za smog (lambda)."""
+        self._ustaw_koszty(lam)
+        orig = self.najblizszy_wezel(start_lat, start_lon)
+        dest = self.najblizszy_wezel(end_lat, end_lon)
+        wezly = nx.shortest_path(self.G, orig, dest, weight="cost")
+        nazwa = etykieta or ("Najkrotsza" if lam == 0 else f"Czysta (lambda={lam:g})")
+        return self._policz_metryki(wezly, lam=lam, etykieta=nazwa)
+
+    def porownaj_trasy(
+        self,
+        start: tuple[float, float],
+        end: tuple[float, float],
+        lambdy: tuple[float, ...] = (0.0, 2.0, 5.0, 10.0),
+    ) -> list[WynikTrasy]:
+        """Porownuje trase najkrotsza (lambda=0) z trasami omijajacymi smog."""
+        wyniki = []
+        for lam in lambdy:
+            wyniki.append(self.wyznacz_trase(start[0], start[1], end[0], end[1], lam=lam))
+        return wyniki
+
+    def wyznacz_petle(
+        self,
+        start_lat: float,
+        start_lon: float,
+        cel_km: float = 5.0,
+        lam: float = 4.0,
+        liczba_kierunkow: int = 8,
+    ) -> WynikTrasy:
+        """Wyznacza petle biegowa start -> wp1 -> wp2 -> start o dlugosci zblizonej do cel_km."""
+        self._ustaw_koszty(lam)
+        start_node = self.najblizszy_wezel(start_lat, start_lon)
+        sx, sy = latlon_na_metry(start_lat, start_lon)
+        promien_m = (cel_km * 1000.0) / 3.4
+
+        najlepszy: WynikTrasy | None = None
+        najlepszy_wynik = float("inf")
+
+        for i in range(liczba_kierunkow):
+            kat1 = 2.0 * math.pi * i / liczba_kierunkow
+            kat2 = kat1 + math.radians(55)
+
+            wp1_lat = REF_LAT + (sy + promien_m * math.sin(kat1)) / M_PER_DEG_LAT
+            wp1_lon = REF_LON + (sx + promien_m * math.cos(kat1)) / M_PER_DEG_LON
+            wp2_lat = REF_LAT + (sy + promien_m * math.sin(kat2)) / M_PER_DEG_LAT
+            wp2_lon = REF_LON + (sx + promien_m * math.cos(kat2)) / M_PER_DEG_LON
+
+            wp1 = self.najblizszy_wezel(wp1_lat, wp1_lon)
+            wp2 = self.najblizszy_wezel(wp2_lat, wp2_lon)
+            if len({start_node, wp1, wp2}) < 3:
+                continue
+
+            # Trasa 3-etapowa z kara za powtarzanie juz uzytych krawedzi (zeby wyszla prawdziwa petla)
+            zmodyfikowane: list[tuple[dict, float]] = []
+            try:
+                odcinek1 = nx.shortest_path(self.G, start_node, wp1, weight="cost")
+                for u, v in zip(odcinek1[:-1], odcinek1[1:]):
+                    for a, b in ((u, v), (v, u)):
+                        ed = self.G.get_edge_data(a, b)
+                        if ed:
+                            for d in ed.values():
+                                zmodyfikowane.append((d, d["cost"]))
+                                d["cost"] *= 3.5
+
+                odcinek2 = nx.shortest_path(self.G, wp1, wp2, weight="cost")
+                for u, v in zip(odcinek2[:-1], odcinek2[1:]):
+                    for a, b in ((u, v), (v, u)):
+                        ed = self.G.get_edge_data(a, b)
+                        if ed:
+                            for d in ed.values():
+                                zmodyfikowane.append((d, d["cost"]))
+                                d["cost"] *= 3.5
+
+                odcinek3 = nx.shortest_path(self.G, wp2, start_node, weight="cost")
+            finally:
+                for d, stary_koszt in reversed(zmodyfikowane):
+                    d["cost"] = stary_koszt
+
+            cala_trasa = odcinek1 + odcinek2[1:] + odcinek3[1:]
+            kandydat = self._policz_metryki(cala_trasa, lam=lam, etykieta=f"Petla ~{cel_km:g} km")
+
+            blad_dystansu = abs(kandydat.dystans_m - cel_km * 1000.0) / (cel_km * 1000.0)
+            ocena = kandydat.sr_pm25 + 40.0 * blad_dystansu
+            if ocena < najlepszy_wynik:
+                najlepszy_wynik = ocena
+                najlepszy = kandydat
+
+        if najlepszy is None:
+            raise RuntimeError("Nie udalo sie wyznaczyc petli biegowej dla podanego punktu.")
+        return najlepszy
+
+
+def wypisz_porownanie(tytul: str, wyniki: list[WynikTrasy]) -> None:
+    baza = wyniki[0]
+    print(f"\n=== {tytul} ===")
+    print(
+        f"{'Wariant':<20} | {'Dystans':>8} | {'dDyst':>7} | "
+        f"{'Sr PM2.5':>9} | {'Max PM2.5':>9} | {'Ekspozycja':>10} | {'dSmog':>7}"
+    )
+    print("-" * 86)
+    for w in wyniki:
+        d_dist = ((w.dystans_m - baza.dystans_m) / baza.dystans_m * 100.0) if baza.dystans_m else 0.0
+        d_exp = ((w.ekspozycja_pm25 - baza.ekspozycja_pm25) / baza.ekspozycja_pm25 * 100.0) if baza.ekspozycja_pm25 else 0.0
+        print(
+            f"{w.etykieta:<20} | {w.dystans_m/1000:>6.2f}km | {d_dist:+6.1f}% | "
+            f"{w.sr_pm25:>7.1f}   | {w.max_pm25:>7.1f}   | {w.ekspozycja_pm25:>8.1f}   | {d_exp:+6.1f}%"
+        )
+
+
+if __name__ == "__main__":
+    silnik = SilnikRoutingu()
+
+    trasy_testowe = [
+        ("WIT PWr -> Park Szczytnicki (Pergola)", (51.1094, 17.0598), (51.1072, 17.0772)),
+        ("Rynek -> Sky Tower", (51.1099, 17.0326), (51.0945, 17.0195)),
+        ("Dworzec Glowny -> Wyspa Slodowa", (51.0987, 17.0366), (51.1165, 17.0372)),
+        ("WIT PWr -> Park Poludniowy", (51.1094, 17.0598), (51.0775, 17.0110)),
+    ]
+
+    for nazwa, start, end in trasy_testowe:
+        wyniki = silnik.porownaj_trasy(start, end, lambdy=(0.0, 2.0, 5.0, 12.0))
+        wypisz_porownanie(nazwa, wyniki)
+
+    print("\n=== Petla biegowa ~5 km ze startem spod WIT PWr ===")
+    petla_baza = silnik.wyznacz_petle(51.1094, 17.0598, cel_km=5.0, lam=0.0)
+    petla_czysta = silnik.wyznacz_petle(51.1094, 17.0598, cel_km=5.0, lam=5.0)
+    petla_baza.etykieta = "Petla bazowa (lam=0)"
+    petla_czysta.etykieta = "Petla czysta (lam=5)"
+    wypisz_porownanie("Petla 5 km (WIT PWr)", [petla_baza, petla_czysta])
