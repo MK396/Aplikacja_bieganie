@@ -73,3 +73,30 @@ def pobierz_siatke_pm() -> list[dict]:
         }
         for r in rows
     ]
+
+
+def pobierz_czujniki() -> list[dict]:
+    """Zwraca najnowsze poprawne odczyty czujnikow (latest_valid_measurements + stations)."""
+    with polacz_z_baza() as conn, conn.cursor() as cur:
+        cur.execute(
+            """
+            SELECT s.station_id, s.external_id,
+                   ST_Y(s.geom) AS lat, ST_X(s.geom) AS lon,
+                   m.pm25, m.pm10, m.measured_at
+            FROM latest_valid_measurements m
+            JOIN stations s USING (station_id)
+            """
+        )
+        rows = cur.fetchall()
+    return [
+        {
+            "station_id": int(r[0]),
+            "external_id": str(r[1]),
+            "lat": float(r[2]),
+            "lon": float(r[3]),
+            "pm25": float(r[4]),
+            "pm10": float(r[5]),
+            "measured_at": r[6],
+        }
+        for r in rows
+    ]

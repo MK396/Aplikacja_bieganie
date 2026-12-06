@@ -1,11 +1,13 @@
-"""Silnik wyznaczania tras biegowych z uwzglednieniem jakosci powietrza (PM2.5 z PostGIS).
+"""Silnik wyznaczania tras biegowych z uwzglednieniem jakosci powietrza (PM2.5 z PostGIS)
+oraz typu infrastruktury pieszej/parkowej z OpenStreetMap.
 
 Funkcja kosztu krawedzi e:
-    cost(e) = length(e) * (1 + lambda * (pm25(e) / PM25_REF))
+  - dla lambda = 0.0 (trasa bazowa / najkrotsza):
+        cost(e) = length(e)
+  - dla lambda > 0.0 (trasa zdrowa):
+        cost(e) = length(e) * w_drogi(e) * (1 + lambda * (pm25(e) / PM25_REF)^2)
 
-gdzie:
-  - lambda = 0.0 -> klasyczna najkrotsza trasa,
-  - lambda > 0.0 -> preferowanie odcinkow o nizszym stezeniu PM2.5.
+gdzie w_drogi(e) premiuje sciezki parkowe/piesze (0.85) i karze glowne arterie (do 1.60).
 """
 import math
 import time
@@ -24,14 +26,43 @@ REF_LON = 17.03
 M_PER_DEG_LAT = 111320.0
 M_PER_DEG_LON = 111320.0 * math.cos(math.radians(REF_LAT))
 
-PM25_REF = 25.0          # prog referencyjny PM2.5 [ug/m3] do normalizacji kary za smog
+PM25_REF = 25.0            # prog referencyjny PM2.5 [ug/m3]
 DEFAULT_PACE_MIN_KM = 6.0  # domyslne tempo biegu: 6:00 min/km
+
+SCIEZKI_PRZYJAZNE = {"footway", "path", "pedestrian", "track", "cycleway", "bridleway", "steps"}
+DROGI_SPALINOWE = {
+    "tertiary": 1.15,
+    "tertiary_link": 1.15,
+    "secondary": 1.35,
+    "secondary_link": 1.35,
+    "primary": 1.60,
+    "primary_link": 1.60,
+    "trunk": 1.75,
+    "trunk_link": 1.75,
+}
 
 
 def latlon_na_metry(lat: np.ndarray | float, lon: np.ndarray | float) -> tuple:
     x = (lon - REF_LON) * M_PER_DEG_LON
     y = (lat - REF_LAT) * M_PER_DEG_LAT
     return x, y
+
+
+def waga_drogi(highway) -> tuple[float, bool]:
+    """Zwraca (mnoznik_kosztu, czy_sciezka_przyjazna_biegaczom) na podstawie tagu OSM highway."""
+    if isinstance(highway, (list, tuple)):
+        tagi = [str(t) for t in highway]
+    elif highway is None:
+        tagi = []
+    else:
+        tagi = [str(highway)]
+
+    if any(t in SCIEZKI_PRZYJAZNE for t in tagi):
+        return 0.85, True
+    for t in tagi:
+        if t in DROGI_SPALINOWE:
+            return DROGI_SPALINOWE[t], False
+    return 1.0, False
 
 
 @dataclass
@@ -43,8 +74,9 @@ class WynikTrasy:
     sr_pm25: float
     sr_pm10: float
     max_pm25: float
-    ekspozycja_pm25: float   # suma (dlugosc_km * pm25) [km * ug/m3]
+    ekspozycja_pm25: float     # suma (dlugosc_km * pm25) [km * ug/m3]
     sr_bg_weight: float
+    udzial_sciezek_pct: float  # % dlugosci po sciezkach pieszych/parkowych
     wezly: list[int]
     wspolrzedne: list[tuple[float, float]]  # [(lat, lon), ...]
 
@@ -55,6 +87,7 @@ class SilnikRoutingu:
     def __init__(self, G: nx.MultiDiGraph | None = None):
         self.G = G if G is not None else wczytaj_lub_pobierz_graf()
         self._zbuduj_indeks_wezlow()
+        self._oznacz_typy_drog()
         self.odswiez_jakosc_powietrza()
 
     def _zbuduj_indeks_wezlow(self) -> None:
@@ -64,6 +97,12 @@ class SilnikRoutingu:
         xs, ys = latlon_na_metry(lats, lons)
         self._node_xy = np.column_stack([xs, ys])
         self._node_tree = cKDTree(self._node_xy)
+
+    def _oznacz_typy_drog(self) -> None:
+        for _, _, _, data in self.G.edges(keys=True, data=True):
+            w, przyjazna = waga_drogi(data.get("highway"))
+            data["road_w"] = w
+            data["is_path"] = przyjazna
 
     def najblizszy_wezel(self, lat: float, lon: float) -> int:
         x, y = latlon_na_metry(lat, lon)
@@ -107,12 +146,19 @@ class SilnikRoutingu:
         )
         return len(siatka)
 
-    def _ustaw_koszty(self, lam: float) -> None:
+    def _ustaw_koszty(self, lam: float, uwzglednij_typ_drogi: bool = True) -> None:
+        if lam == 0.0:
+            for _, _, _, data in self.G.edges(keys=True, data=True):
+                data["cost"] = data["length"]
+            return
         for _, _, _, data in self.G.edges(keys=True, data=True):
-            data["cost"] = data["length"] * (1.0 + lam * (data["pm25"] / PM25_REF))
+            ratio = data["pm25"] / PM25_REF
+            road_w = data["road_w"] if uwzglednij_typ_drogi else 1.0
+            data["cost"] = data["length"] * road_w * (1.0 + lam * (ratio * ratio))
 
     def _policz_metryki(self, wezly: list[int], lam: float, etykieta: str) -> WynikTrasy:
         total_len = 0.0
+        path_len = 0.0
         sum_pm25 = 0.0
         sum_pm10 = 0.0
         sum_bg = 0.0
@@ -127,6 +173,8 @@ class SilnikRoutingu:
             bg = best_edge["bg_weight"]
 
             total_len += length
+            if best_edge.get("is_path"):
+                path_len += length
             sum_pm25 += length * pm25
             sum_pm10 += length * pm10
             sum_bg += length * bg
@@ -136,6 +184,7 @@ class SilnikRoutingu:
         sr_pm25 = sum_pm25 / total_len if total_len > 0 else 0.0
         sr_pm10 = sum_pm10 / total_len if total_len > 0 else 0.0
         sr_bg = sum_bg / total_len if total_len > 0 else 0.0
+        udzial_sciezek = (path_len / total_len * 100.0) if total_len > 0 else 0.0
         ekspozycja = sum_pm25 / 1000.0  # km * ug/m3
         czas_min = (total_len / 1000.0) * DEFAULT_PACE_MIN_KM
         wspolrzedne = [(self.G.nodes[n]["y"], self.G.nodes[n]["x"]) for n in wezly]
@@ -150,6 +199,7 @@ class SilnikRoutingu:
             max_pm25=max_pm25,
             ekspozycja_pm25=ekspozycja,
             sr_bg_weight=sr_bg,
+            udzial_sciezek_pct=udzial_sciezek,
             wezly=wezly,
             wspolrzedne=wspolrzedne,
         )
@@ -168,30 +218,31 @@ class SilnikRoutingu:
         orig = self.najblizszy_wezel(start_lat, start_lon)
         dest = self.najblizszy_wezel(end_lat, end_lon)
         wezly = nx.shortest_path(self.G, orig, dest, weight="cost")
-        nazwa = etykieta or ("Najkrotsza" if lam == 0 else f"Czysta (lambda={lam:g})")
+        nazwa = etykieta or ("Najkrotsza" if lam == 0 else f"Zdrowa (lam={lam:g})")
         return self._policz_metryki(wezly, lam=lam, etykieta=nazwa)
 
     def porownaj_trasy(
         self,
         start: tuple[float, float],
         end: tuple[float, float],
-        lambdy: tuple[float, ...] = (0.0, 2.0, 5.0, 10.0),
+        lambdy: tuple[float, ...] = (0.0, 2.0, 5.0),
     ) -> list[WynikTrasy]:
         """Porownuje trase najkrotsza (lambda=0) z trasami omijajacymi smog."""
-        wyniki = []
-        for lam in lambdy:
-            wyniki.append(self.wyznacz_trase(start[0], start[1], end[0], end[1], lam=lam))
-        return wyniki
+        return [self.wyznacz_trase(start[0], start[1], end[0], end[1], lam=lam) for lam in lambdy]
 
     def wyznacz_petle(
         self,
         start_lat: float,
         start_lon: float,
         cel_km: float = 5.0,
-        lam: float = 4.0,
+        lam: float = 5.0,
         liczba_kierunkow: int = 8,
     ) -> WynikTrasy:
-        """Wyznacza petle biegowa start -> wp1 -> wp2 -> start o dlugosci zblizonej do cel_km."""
+        """Wyznacza petle biegowa start -> wp1 -> wp2 -> start o dlugosci zblizonej do cel_km.
+
+        Dla lam == 0.0 wybiera petle najblizsza zadanemu dystansowi (ignorujac smog),
+        a dla lam > 0.0 szuka kierunku o najnizszym PM2.5 i wysokim udziale sciezek.
+        """
         self._ustaw_koszty(lam)
         start_node = self.najblizszy_wezel(start_lat, start_lon)
         sx, sy = latlon_na_metry(start_lat, start_lon)
@@ -214,7 +265,6 @@ class SilnikRoutingu:
             if len({start_node, wp1, wp2}) < 3:
                 continue
 
-            # Trasa 3-etapowa z kara za powtarzanie juz uzytych krawedzi (zeby wyszla prawdziwa petla)
             zmodyfikowane: list[tuple[dict, float]] = []
             try:
                 odcinek1 = nx.shortest_path(self.G, start_node, wp1, weight="cost")
@@ -241,10 +291,15 @@ class SilnikRoutingu:
                     d["cost"] = stary_koszt
 
             cala_trasa = odcinek1 + odcinek2[1:] + odcinek3[1:]
-            kandydat = self._policz_metryki(cala_trasa, lam=lam, etykieta=f"Petla ~{cel_km:g} km")
+            etykieta = f"Petla bazowa (~{cel_km:g} km)" if lam == 0.0 else f"Petla zdrowa (~{cel_km:g} km)"
+            kandydat = self._policz_metryki(cala_trasa, lam=lam, etykieta=etykieta)
 
             blad_dystansu = abs(kandydat.dystans_m - cel_km * 1000.0) / (cel_km * 1000.0)
-            ocena = kandydat.sr_pm25 + 40.0 * blad_dystansu
+            if lam == 0.0:
+                ocena = blad_dystansu
+            else:
+                ocena = kandydat.sr_pm25 - 0.05 * kandydat.udzial_sciezek_pct + 25.0 * blad_dystansu
+
             if ocena < najlepszy_wynik:
                 najlepszy_wynik = ocena
                 najlepszy = kandydat
@@ -258,16 +313,16 @@ def wypisz_porownanie(tytul: str, wyniki: list[WynikTrasy]) -> None:
     baza = wyniki[0]
     print(f"\n=== {tytul} ===")
     print(
-        f"{'Wariant':<20} | {'Dystans':>8} | {'dDyst':>7} | "
-        f"{'Sr PM2.5':>9} | {'Max PM2.5':>9} | {'Ekspozycja':>10} | {'dSmog':>7}"
+        f"{'Wariant':<22} | {'Dystans':>8} | {'dDyst':>7} | "
+        f"{'Sr PM2.5':>8} | {'Ekspoz.':>8} | {'dSmog':>7} | {'Sciezki':>7}"
     )
-    print("-" * 86)
+    print("-" * 88)
     for w in wyniki:
         d_dist = ((w.dystans_m - baza.dystans_m) / baza.dystans_m * 100.0) if baza.dystans_m else 0.0
         d_exp = ((w.ekspozycja_pm25 - baza.ekspozycja_pm25) / baza.ekspozycja_pm25 * 100.0) if baza.ekspozycja_pm25 else 0.0
         print(
-            f"{w.etykieta:<20} | {w.dystans_m/1000:>6.2f}km | {d_dist:+6.1f}% | "
-            f"{w.sr_pm25:>7.1f}   | {w.max_pm25:>7.1f}   | {w.ekspozycja_pm25:>8.1f}   | {d_exp:+6.1f}%"
+            f"{w.etykieta:<22} | {w.dystans_m/1000:>6.2f}km | {d_dist:+6.1f}% | "
+            f"{w.sr_pm25:>6.1f}   | {w.ekspozycja_pm25:>6.1f}   | {d_exp:+6.1f}% | {w.udzial_sciezek_pct:>5.0f}%"
         )
 
 
@@ -275,19 +330,15 @@ if __name__ == "__main__":
     silnik = SilnikRoutingu()
 
     trasy_testowe = [
-        ("WIT PWr -> Park Szczytnicki (Pergola)", (51.1094, 17.0598), (51.1072, 17.0772)),
-        ("Rynek -> Sky Tower", (51.1099, 17.0326), (51.0945, 17.0195)),
-        ("Dworzec Glowny -> Wyspa Slodowa", (51.0987, 17.0366), (51.1165, 17.0372)),
         ("WIT PWr -> Park Poludniowy", (51.1094, 17.0598), (51.0775, 17.0110)),
+        ("Rynek -> Park Szczytnicki (Pergola)", (51.1099, 17.0326), (51.1072, 17.0772)),
+        ("Dworzec Glowny -> Park Grabiszynski", (51.0987, 17.0366), (51.0910, 16.9850)),
     ]
 
     for nazwa, start, end in trasy_testowe:
-        wyniki = silnik.porownaj_trasy(start, end, lambdy=(0.0, 2.0, 5.0, 12.0))
+        wyniki = silnik.porownaj_trasy(start, end, lambdy=(0.0, 2.0, 6.0))
         wypisz_porownanie(nazwa, wyniki)
 
-    print("\n=== Petla biegowa ~5 km ze startem spod WIT PWr ===")
     petla_baza = silnik.wyznacz_petle(51.1094, 17.0598, cel_km=5.0, lam=0.0)
-    petla_czysta = silnik.wyznacz_petle(51.1094, 17.0598, cel_km=5.0, lam=5.0)
-    petla_baza.etykieta = "Petla bazowa (lam=0)"
-    petla_czysta.etykieta = "Petla czysta (lam=5)"
-    wypisz_porownanie("Petla 5 km (WIT PWr)", [petla_baza, petla_czysta])
+    petla_zdrowa = silnik.wyznacz_petle(51.1094, 17.0598, cel_km=5.0, lam=5.0)
+    wypisz_porownanie("Petla 5 km ze startem spod WIT PWr", [petla_baza, petla_zdrowa])
