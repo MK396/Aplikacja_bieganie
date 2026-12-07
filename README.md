@@ -72,3 +72,22 @@ Open-Meteo CAMS  (co 1 h)    -> background_pm ----------------- +--> refresh_gri
 - Mapy w przeglądarce: `mapa_czujnikow.py`, `mapa_luk.py`, `mapa_oszacowania.py`.
 - Podgląd surowych odpowiedzi API: `podglad_sensor_community.py`, `podglad_gios.py`.
 - Zadania używane przez kolektor: `zapisz_sensor_community.py`, `zapisz_open_meteo.py`.
+
+## Development, testy i CI
+
+```bash
+pip install -r scripts/requirements.txt -r ml_alg/requirements.txt -r requirements-dev.txt
+ruff check .                      # lint
+pytest                            # testy jednostkowe (bez sieci i bazy)
+# + test integracyjny potoku SQL - tworzy i usuwa wlasna baze aq_test_*, danych w `aq` nie rusza:
+POSTGRES_HOST=localhost POSTGRES_USER=aq POSTGRES_PASSWORD=... POSTGRES_DB=aq pytest
+```
+
+- **Zaleznosci**: dopisuj w `*/requirements.in`; `requirements.txt` to wygenerowany plik z wersjami
+  (polecenie w jego naglowku). Dependabot co tydzien proponuje aktualizacje.
+- **CI** (`.github/workflows/ci.yml`) przy kazdym PR: ruff, testy z PostGIS uruchomionym z `docker-compose.yml`,
+  build obu obrazow i test importow w kontenerze. Po merge do `main` obrazy trafiaja do GHCR:
+  `ghcr.io/mk396/aplikacja_bieganie-{collector,ml_alg}:{sha-<commit>,latest}`.
+- **Docker Compose**: `docker-compose.yml` to konfiguracja produkcyjna; lokalnie automatycznie dochodzi
+  `docker-compose.override.yml` (podmontowany kod `ml_alg`). Na serwerze uzywaj tylko pliku bazowego:
+  `docker compose -f docker-compose.yml --profile ml pull && docker compose -f docker-compose.yml --profile ml up -d`.
