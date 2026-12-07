@@ -1,0 +1,125 @@
+name: CI
+
+on:
+  pull_request:
+  push:
+
+concurrency:
+  group: ci-${{ github.ref }}
+  cancel-in-progress: ${{ github.event_name == 'pull_request' }}
+
+permissions:
+  contents: read
+
+jobs:
+  lint:
+    name: Lint (ruff)
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-python@v5
+        with:
+          python-version: "3.12"
+      - run: pip install "$(grep '^ruff==' requirements-dev.txt)"
+      - run: ruff check --output-format=github .
+
+  test:
+    name: Testy (unit + PostGIS)
+    runs-on: ubuntu-latest
+    env:
+      POSTGRES_HOST: localhost
+      POSTGRES_PORT: "5432"
+      POSTGRES_USER: aq
+      POSTGRES_PASSWORD: ci-only-password
+      POSTGRES_DB: aq
+    steps:
+      - uses: actions/checkout@v4
+
+      # Baza startuje tak jak u nas: z docker-compose.yml i skryptami db/init/
+      - name: Start PostGIS (docker compose)
+        run: |
+          cp .env.example .env
+          sed -i "s/^POSTGRES_PASSWORD=.*/POSTGRES_PASSWORD=$POSTGRES_PASSWORD/" .env
+          docker compose up -d --wait db
+
+      - name: Sprawdz, czy db/init sie wykonal
+        run: |
+          docker compose exec -T db psql -U aq -d aq -v ON_ERROR_STOP=1 -tAc \
+            "SELECT to_regprocedure('air_at(double precision,double precision)') IS NOT NULL
+                AND to_regclass('measurements') IS NOT NULL" | grep -qx t
+
+      - uses: actions/setup-python@v5
+        with:
+          python-version: "3.12"
+          cache: pip
+          cache-dependency-path: |
+            scripts/requirements.txt
+            ml_alg/requirements.txt
+            requirements-dev.txt
+      - run: pip install -r scripts/requirements.txt -r ml_alg/requirements.txt -r requirements-dev.txt
+
+      - run: pytest -v -rs
+
+      - name: Logi bazy (przy bledzie)
+        if: failure()
+        run: docker compose logs db
+
+  images:
+    name: Obraz ${{ matrix.service }}
+    needs: [lint, test]
+    runs-on: ubuntu-latest
+    permissions:
+      contents: read
+      packages: write
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - service: collector
+            context: scripts
+            smoke: python -c "import kolektor, granica_wroclawia"
+          - service: ml_alg
+            context: ml_alg
+            smoke: python -c "import service, ml_model, mapa_tras"
+    steps:
+      - uses: actions/checkout@v4
+
+      - name: Nazwa obrazu
+        id: meta
+        run: |
+          owner="${GITHUB_REPOSITORY_OWNER,,}"
+          echo "image=ghcr.io/${owner}/aplikacja_bieganie-${{ matrix.service }}" >> "$GITHUB_OUTPUT"
+          echo "sha=sha-${GITHUB_SHA::7}" >> "$GITHUB_OUTPUT"
+
+      - uses: docker/setup-buildx-action@v3
+
+      - name: Build
+        uses: docker/build-push-action@v6
+        with:
+          context: ${{ matrix.context }}
+          load: true
+          tags: |
+            ${{ steps.meta.outputs.image }}:${{ steps.meta.outputs.sha }}
+            ${{ steps.meta.outputs.image }}:latest
+          labels: |
+            org.opencontainers.image.source=${{ github.server_url }}/${{ github.repository }}
+            org.opencontainers.image.revision=${{ github.sha }}
+          cache-from: type=gha,scope=${{ matrix.service }}
+          cache-to: type=gha,mode=max,scope=${{ matrix.service }}
+
+      - name: Smoke test obrazu (importy w zbudowanym kontenerze)
+        run: docker run --rm "${{ steps.meta.outputs.image }}:${{ steps.meta.outputs.sha }}" ${{ matrix.smoke }}
+
+      - name: Logowanie do GHCR
+        if: github.event_name == 'push' && github.ref == 'refs/heads/main'
+        uses: docker/login-action@v3
+        with:
+          registry: ghcr.io
+          username: ${{ github.actor }}
+          password: ${{ secrets.GITHUB_TOKEN }}
+
+      - name: Push do GHCR (tylko main)
+        if: github.event_name == 'push' && github.ref == 'refs/heads/main'
+        run: |
+          docker push "${{ steps.meta.outputs.image }}:${{ steps.meta.outputs.sha }}"
+          docker push "${{ steps.meta.outputs.image }}:latest"
