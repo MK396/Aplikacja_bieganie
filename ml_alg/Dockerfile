@@ -8,4 +8,5 @@ RUN pip install --no-cache-dir -r requirements.txt
 COPY *.py ./
 
 ENV ML_CACHE_DIR=/cache
-CMD ["python", "-u", "routing.py"]
+EXPOSE 8090
+CMD ["python", "-u", "service.py"]
