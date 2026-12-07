@@ -1,0 +1,28 @@
+# Konfiguracja narzedzi deweloperskich (lint + testy). Projekt nie jest pakietem:
+# kazdy katalog (scripts/, ml_alg/) to osobny obraz Dockera z plaskimi modulami.
+
+[tool.ruff]
+target-version = "py312"
+line-length = 130
+src = ["scripts", "ml_alg"]
+
+[tool.ruff.lint]
+# E4/E7/E9 = bledy skladni i oczywiste pomylki (bez limitu dlugosci linii),
+# F = pyflakes, W = biale znaki, I = kolejnosc importow, B = typowe pulapki.
+select = ["E4", "E7", "E9", "F", "W", "I", "B"]
+ignore = ["B905"]   # zip() bez strict= - swiadomie uzywane w kodzie
+
+[tool.ruff.lint.isort]
+known-first-party = [
+    # scripts/
+    "kolektor", "zapisz_sensor_community", "zapisz_open_meteo", "granica_wroclawia",
+    "mapa_czujnikow", "mapa_luk", "mapa_oszacowania", "podglad_gios", "podglad_sensor_community",
+    # ml_alg/
+    "db", "graph", "historia", "ml_model", "mapa_tras", "routing", "service",
+]
+
+[tool.pytest.ini_options]
+testpaths = ["tests"]
+markers = [
+    "db: testy integracyjne wymagajace PostGIS (uruchamiane, gdy ustawiono POSTGRES_HOST)",
+]

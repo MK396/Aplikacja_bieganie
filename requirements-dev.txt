@@ -1,0 +1,4 @@
+# Narzedzia deweloperskie (lint + testy). Instalacja razem z zaleznosciami obu modulow:
+#   pip install -r scripts/requirements.txt -r ml_alg/requirements.txt -r requirements-dev.txt
+pytest==9.2.0
+ruff==0.17.6
