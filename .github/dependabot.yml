@@ -1,0 +1,22 @@
+# Cotygodniowe PR-y z aktualizacjami. Dla pip Dependabot rozumie pip-compile
+# (requirements.in -> requirements.txt) i regeneruje plik z wersjami.
+version: 2
+updates:
+  - package-ecosystem: pip
+    directories: ["/scripts", "/ml_alg"]
+    schedule: { interval: weekly }
+    groups:
+      python:
+        patterns: ["*"]
+  - package-ecosystem: pip
+    directory: "/"
+    schedule: { interval: weekly }
+  - package-ecosystem: docker
+    directories: ["/scripts", "/ml_alg"]
+    schedule: { interval: weekly }
+  - package-ecosystem: docker-compose
+    directory: "/"
+    schedule: { interval: weekly }
+  - package-ecosystem: github-actions
+    directory: "/"
+    schedule: { interval: weekly }

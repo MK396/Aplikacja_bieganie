@@ -1,2 +1,10 @@
-requests
-psycopg[binary]
+# Plik generowany - NIE edytuj recznie. Zaleznosci dopisuj w requirements.in, potem:
+#   docker run --rm -v "$PWD":/w -w /w python:3.12-slim sh -c "pip install pip-tools && pip-compile --strip-extras --no-header --annotation-style=line -o scripts/requirements.txt scripts/requirements.in"
+certifi==2026.11.20       # via requests
+charset-normalizer==3.5.3  # via requests
+idna==3.21                # via requests
+psycopg==3.3.9            # via -r scripts/requirements.in
+psycopg-binary==3.3.9     # via psycopg
+requests==2.34.2          # via -r scripts/requirements.in
+typing-extensions==4.16.0  # via psycopg
+urllib3==2.8.0            # via requests

@@ -1,3 +1,8 @@
+# Konfiguracja bazowa (produkcja). Lokalnie `docker compose` dolacza automatycznie
+# docker-compose.override.yml (podmontowany kod = zmiany bez przebudowy obrazu).
+# Produkcja - tylko ten plik i gotowe obrazy z GHCR (zbudowane przez CI):
+#   IMAGE_TAG=sha-<commit> docker compose -f docker-compose.yml --profile ml pull
+#   IMAGE_TAG=sha-<commit> docker compose -f docker-compose.yml --profile ml up -d
 services:
   db:
     image: postgis/postgis:16-3.4
@@ -19,6 +24,7 @@ services:
   # Kolektor: co 15 min czujniki, co godzine tlo, po kazdym pobraniu przelicza IDW
   collector:
     build: ./scripts
+    image: ${IMAGE_REGISTRY:-ghcr.io/mk396}/aplikacja_bieganie-collector:${IMAGE_TAG:-latest}
     container_name: aq_collector
     depends_on:
       db:
@@ -34,6 +40,7 @@ services:
   # Modul ML/Alg: mikroserwis routingu i prognozy PM2.5 (uruchamiany profilem "ml")
   ml_alg:
     build: ./ml_alg
+    image: ${IMAGE_REGISTRY:-ghcr.io/mk396}/aplikacja_bieganie-ml_alg:${IMAGE_TAG:-latest}
     container_name: aq_ml_alg
     profiles: ["ml"]
     depends_on:
@@ -49,7 +56,6 @@ services:
       POSTGRES_DB: ${POSTGRES_DB}
       ML_CACHE_DIR: /cache
     volumes:
-      - ./ml_alg:/app
       - ml_cache:/cache
       - ./output:/output
     restart: unless-stopped
