@@ -25,7 +25,13 @@ from routing import SilnikRoutingu
 
 PORT = int(os.environ.get("ML_ALG_PORT", "8090"))
 REFRESH_TTL_S = int(os.environ.get("ML_REFRESH_TTL_S", "300"))
+FORECAST_TTL_S = int(os.environ.get("ML_FORECAST_TTL_S", "3600"))
 OUTPUT_DIR = Path(os.environ.get("ML_OUTPUT_DIR", "/output"))
+RAPORT_ML_PATH = OUTPUT_DIR / "raport_ml.json"
+
+# Zakres wspolrzednych okolic Wroclawia do walidacji wejscia HTTP
+WROCLAW_LAT_MIN, WROCLAW_LAT_MAX = 50.90, 51.30
+WROCLAW_LON_MIN, WROCLAW_LON_MAX = 16.70, 17.30
 
 
 class StanSerwisu:
@@ -36,15 +42,25 @@ class StanSerwisu:
         self.silnik = SilnikRoutingu(odfiltruj_awarie=True)
         self.granica = pobierz_granice_miasta()
         self._ostatnie_odswiezenie = time.monotonic()
+        self._ostatnia_prognoza = 0.0
 
-        prog, opis_wal = _wczytaj_dane_prognozy()
+        prog, opis_wal = self._wczytaj_swieza_prognoze_z_pliku()
         if not prog:
             prog, opis_wal = self._policz_prognoze_na_zywo()
         self.prognoza_24h = prog
         self.opis_walidacji = opis_wal or "Ridge (28 dni historii)"
+        self._ostatnia_prognoza = time.monotonic()
+
+    def _wczytaj_swieza_prognoze_z_pliku(self) -> tuple[list[dict], str]:
+        if not RAPORT_ML_PATH.exists():
+            return [], ""
+        wiek_s = time.time() - RAPORT_ML_PATH.stat().st_mtime
+        if wiek_s > 2 * 3600:
+            return [], ""
+        return _wczytaj_dane_prognozy()
 
     def _policz_prognoze_na_zywo(self) -> tuple[list[dict], str]:
-        print("[service] Brak gotowego raport_ml.json - liczenie prognozy 24h na zywo...")
+        print("[service] Liczenie swiezej prognozy 24h na zywo (Ridge, 28 dni)...")
         dane_hist = pobierz_szereg_miejski(dni=28, n_stacji=16)
         mediana = (
             float(np.median([c["pm25"] for c in self.silnik.czujniki_sprawne]))
@@ -52,17 +68,24 @@ class StanSerwisu:
             else None
         )
         prog = prognozuj_24h(dane_hist["szereg"], dane_hist["prognoza_wejscie"], biezace_pm25=mediana)
-        return prog, "Ridge (28 dni historii - tryb live)"
+        _, opis_z_pliku = _wczytaj_dane_prognozy()
+        return prog, opis_z_pliku or "Ridge (28 dni historii - tryb live)"
 
     def odswiez_jesli_potrzeba(self) -> None:
         with self._lock:
-            if time.monotonic() - self._ostatnie_odswiezenie < REFRESH_TTL_S:
-                return
-            try:
-                self.silnik.odswiez_jakosc_powietrza(odfiltruj_awarie=True)
-                self._ostatnie_odswiezenie = time.monotonic()
-            except Exception as exc:
-                print(f"[service] Ostrzezenie: nie udalo sie odswiezyc danych z PostGIS: {exc}")
+            teraz = time.monotonic()
+            if teraz - self._ostatnie_odswiezenie >= REFRESH_TTL_S:
+                try:
+                    self.silnik.odswiez_jakosc_powietrza(odfiltruj_awarie=True)
+                    self._ostatnie_odswiezenie = teraz
+                except Exception as exc:
+                    print(f"[service] Ostrzezenie: nie udalo sie odswiezyc danych z PostGIS: {exc}")
+            if teraz - self._ostatnia_prognoza >= FORECAST_TTL_S:
+                try:
+                    self.prognoza_24h, self.opis_walidacji = self._policz_prognoze_na_zywo()
+                    self._ostatnia_prognoza = teraz
+                except Exception as exc:
+                    print(f"[service] Ostrzezenie: nie udalo sie odswiezyc prognozy 24h: {exc}")
 
     def czas_bazy_str(self) -> str:
         czas = max(
@@ -209,6 +232,13 @@ def _param_float(params: dict[str, list[str]], nazwa: str, domyslna: float | Non
     return val
 
 
+def _sprawdz_wroclaw(lat: float, lon: float, etykieta: str) -> None:
+    if not (WROCLAW_LAT_MIN <= lat <= WROCLAW_LAT_MAX and WROCLAW_LON_MIN <= lon <= WROCLAW_LON_MAX):
+        raise ValueError(
+            f"Punkt '{etykieta}' ({lat:.4f}, {lon:.4f}) lezy poza obslugiwanym obszarem Wroclawia"
+        )
+
+
 def utworz_handler(stan: StanSerwisu):
     class MlAlgHandler(BaseHTTPRequestHandler):
         def _send_json(self, status: int, payload: dict) -> None:
@@ -252,6 +282,8 @@ def utworz_handler(stan: StanSerwisu):
                     s_lon = _param_float(params, "start_lon")
                     e_lat = _param_float(params, "end_lat")
                     e_lon = _param_float(params, "end_lon")
+                    _sprawdz_wroclaw(s_lat, s_lon, "start")
+                    _sprawdz_wroclaw(e_lat, e_lon, "end")
                     lam = _param_float(params, "lam", 2.0)
                     if lam < 0.0 or lam > 20.0:
                         raise ValueError("Parametr 'lam' musi byc w przedziale [0, 20]")
@@ -259,6 +291,7 @@ def utworz_handler(stan: StanSerwisu):
                 elif path == "/loop":
                     lat = _param_float(params, "lat")
                     lon = _param_float(params, "lon")
+                    _sprawdz_wroclaw(lat, lon, "start")
                     km = _param_float(params, "km", 5.0)
                     lam = _param_float(params, "lam", 2.0)
                     if lam < 0.0 or lam > 20.0:
@@ -545,13 +578,15 @@ HTML_PANEL = r"""<!DOCTYPE html>
     rysujMarkery();
     mapa.fitBounds(L.latLngBounds(data.baza.coords.concat(data.biegowa.coords)), {padding: [40, 40]});
 
-    const dDist = ((data.biegowa.dystans_km - data.baza.dystans_km) / data.baza.dystans_km * 100);
-    const dExp = ((data.biegowa.ekspozycja - data.baza.ekspozycja) / data.baza.ekspozycja * 100);
+    const dDist = data.baza.dystans_km > 0 ? ((data.biegowa.dystans_km - data.baza.dystans_km) / data.baza.dystans_km * 100) : 0;
+    const dExp = data.baza.ekspozycja > 0 ? ((data.biegowa.ekspozycja - data.baza.ekspozycja) / data.baza.ekspozycja * 100) : 0;
+    const kolBaza = data.typ === 'loop' ? 'Bazowa' : 'Najkrótsza';
+    const kolBieg = data.typ === 'loop' ? 'Zdrowa' : 'Biegowa';
 
     document.getElementById('statystyki').innerHTML = `
       <b>${nazwa}</b>
       <table>
-        <tr><th>Metryka</th><th>Najkrótsza</th><th>Biegowa</th></tr>
+        <tr><th>Metryka</th><th>${kolBaza}</th><th>${kolBieg}</th></tr>
         <tr><td>Dystans</td><td>${data.baza.dystans_km} km</td><td>${data.biegowa.dystans_km} km (${dDist >= 0 ? '+' : ''}${dDist.toFixed(1)}%)</td></tr>
         <tr><td>Czas (6:00/km)</td><td>${data.baza.czas_min} min</td><td>${data.biegowa.czas_min} min</td></tr>
         <tr><td>Parki / ścieżki</td><td>${data.baza.udzial_sciezek}%</td><td class="badge-good">${data.biegowa.udzial_sciezek}%</td></tr>
