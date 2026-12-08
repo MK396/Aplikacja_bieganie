@@ -8,7 +8,8 @@ below, so it is loaded in every session:
 ## Rules
 
 1. **Start of session:** rely on `.context/CONTEXT.md` for context. If it is not loaded, read it first.
-   Check `git log` for commits that changed the code without updating it, and fix any drift.
+   A `SessionStart` hook runs `.context/check.sh`; if it reports
+   commits, check them against the file and fix any drift.
 2. **Every commit:** before committing, compare the staged diff with `.context/CONTEXT.md` and update
    it so it describes the tree as it will be after the commit. Stage it in the **same commit**.
    If nothing in it is affected (e.g. a typo fix), leave it unchanged.

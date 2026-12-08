@@ -21,7 +21,8 @@ rewarded. Report, sources and code are due before the last class (2 February 202
   (e.g. `service.py` panel HTML, `"Wrocław"` as a data value). READMEs use full Polish.
 - Commit subjects are prefixed by module, e.g. `ml_alg: ...`. Work lands through PRs to `main`.
 - Remote repo: `MK396` on GitHub.
-- On `main` there are no tests, CI, linter config or pinned dependency versions.
+- No tests, linter config or pinned dependency versions. The only CI is the context check.
+- A PR that changes code must also change this file, or carry `[no-context]` in its title.
 
 ## 3. Layout
 
@@ -37,6 +38,9 @@ rewarded. Report, sources and code are due before the last class (2 February 202
 | `README.md`, `ml_alg/README.md` | user-facing docs of the two modules (Polish) |
 | `docs/` | course spec PDF (tracked although `.gitignore` has `*.pdf`) |
 | `output/` | generated maps and reports, gitignored |
+| `.context/` | this file and `check.sh` (staleness check) |
+| `.github/workflows/context.yml` | runs `check.sh` on pull requests |
+| `.claude/settings.json` | Claude Code `SessionStart` hook running `check.sh` |
 
 ## 4. Data flow
 
