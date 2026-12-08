@@ -75,7 +75,8 @@ Sensor.Community archive + Open-Meteo weather/CAMS -----> 24 h forecast
 
 ## 6. ML module (`ml_alg/`)
 
-Depends on osmnx, networkx, scipy, numpy, scikit-learn, shapely, psycopg, requests.
+Depends on osmnx, networkx, scipy, numpy, scikit-learn, shapely, psycopg, requests
+(`requests` is imported but not listed in `ml_alg/requirements.txt`).
 Modules import each other by flat name, so they run from inside `ml_alg/`.
 
 | File | Role |
@@ -165,8 +166,37 @@ Found by reading the code, not reproduced at runtime. Remove entries when fixed.
 - `db.pobierz_czujniki` appears unused (`ml_model.py` has its own query).
 - DB connection and `.env` parsing are duplicated in `ml_alg/db.py` and `scripts/zapisz_sensor_community.py`.
 - `README.md` has no setup instructions.
+- Forecast evaluation takes weather and CAMS for `t+h` from Open-Meteo `past_days` data, not from
+  forecasts issued at `t`, so its results are probably optimistic.
+- The routing "path share" counts any footway or cycleway, including pavements beside busy roads;
+  it is not a measure of park coverage.
 
-## 9. Work not on `main` (as of 2026-12-08, re-check with git)
+## 9. Open pull requests, not on `main` (as of 2026-12-08, re-check with git)
 
 - `origin/feat/tests`: pytest tests, GitHub Actions CI, `pyproject.toml`, `requirements-dev.txt`.
 - `origin/feat/reproducible-builds`: pinned dependencies, GHCR images, dependabot, dev/prod compose split.
+
+## 10. Deployment readiness (assessed 2026-12-08, not tried)
+
+Target under consideration: Azure, e.g. one Linux VM with Docker Compose. Nothing is deployed.
+Enough for a private demo through an SSH tunnel to port 8090; not ready for public access.
+
+- `db` has no `restart:` policy, so it stays down after a host reboot.
+- A new server needs the manual boundary and grid setup (section 7).
+- Public access also needs HTTPS and a reverse proxy, authentication and rate limiting.
+- Route requests are serialised by one lock; 500 responses return the raw exception text.
+- No database backups or retention of old measurements.
+
+## 11. Course report
+
+Written in Polish in LaTeX on Overleaf, outside this repo. Reviewed from a source download on
+2026-12-08 (text and architecture diagrams); it may have changed since.
+
+- Covered: architecture and data model, environmental data module, ML module.
+- Differs from the code: describes pgRouting, `osm2pgrouting`, `nodes`/`roads` tables, traffic data,
+  a separate backend API, a frontend and cloud deployment, none of which are on `main`; the ERD shows
+  a foreign key on `grid_pm.grid_id` that the SQL does not have.
+- To check: conclusions about spatial accuracy and forecast gain against their own tables; the
+  results table omits the blend model; the background drop after QC exclusion is not mentioned.
+- Still needed for the final report (course spec): task list per author, introduction, literature
+  review, problem definition, scope, test plan and results, conclusions.
