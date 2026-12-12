@@ -8,7 +8,7 @@ import json
 
 import requests
 
-from zapisz_sensor_community import polacz_z_baza   # ponownie uzywamy polaczenia z bazą
+from zapisz_sensor_community import polacz_z_baza  # ponownie uzywamy polaczenia z bazą
 
 URL = "https://nominatim.openstreetmap.org/search"
 PARAMETRY = {
