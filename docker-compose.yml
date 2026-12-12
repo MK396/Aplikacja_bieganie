@@ -5,7 +5,7 @@
 #   IMAGE_TAG=sha-<commit> docker compose -f docker-compose.yml --profile ml up -d
 services:
   db:
-    image: postgis/postgis:16-3.4
+    image: postgis/postgis:18-3.7
     container_name: aq_db
     environment:
       POSTGRES_USER: ${POSTGRES_USER}
