@@ -91,7 +91,7 @@ jobs:
           echo "image=ghcr.io/${owner}/aplikacja_bieganie-${{ matrix.service }}" >> "$GITHUB_OUTPUT"
           echo "sha=sha-${GITHUB_SHA::7}" >> "$GITHUB_OUTPUT"
 
-      - uses: docker/setup-buildx-action@v3
+      - uses: docker/setup-buildx-action@v4
 
       - name: Build
         uses: docker/build-push-action@v6
