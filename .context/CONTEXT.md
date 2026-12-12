@@ -40,6 +40,7 @@ rewarded. Report, sources and code are due before the last class (2 February 202
 | `output/` | generated maps and reports, gitignored |
 | `.context/` | this file and `check.sh` (staleness check) |
 | `.github/workflows/context.yml` | runs `check.sh` on pull requests |
+| `.github/workflows/deploy.yml` | on push to `main`: self-hosted runner copies code to repo variable `DEPLOY_PATH`, writes `.env` (keeps existing DB password), runs `docker compose -f docker-compose.yml --profile ml up -d --build`. Not tried; boundary/grid setup stays manual |
 | `.claude/settings.json` | Claude Code `SessionStart` hook running `check.sh` |
 
 ## 4. Data flow
@@ -185,7 +186,6 @@ Found by reading the code, not reproduced at runtime. Remove entries when fixed.
 Target under consideration: Azure, e.g. one Linux VM with Docker Compose. Nothing is deployed.
 Enough for a private demo through an SSH tunnel to port 8090; not ready for public access.
 
-- `db` has no `restart:` policy, so it stays down after a host reboot.
 - A new server needs the manual boundary and grid setup (section 7).
 - Public access also needs HTTPS and a reverse proxy, authentication and rate limiting.
 - Route requests are serialised by one lock; 500 responses return the raw exception text.

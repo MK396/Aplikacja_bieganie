@@ -1,0 +1,66 @@
+name: Deploy
+
+# Kazdy push na main wdraza aplikacje. Job wykonuje sie na runnerze zainstalowanym
+# na serwerze (self-hosted): runner sam laczy sie z GitHubem, wiec serwer nie potrzebuje
+# publicznego IP ani otwartych portow.
+on:
+  push:
+    branches: [main]
+  workflow_dispatch:
+
+# Tylko jedno wdrozenie naraz; nowsze czekaja zamiast sie nakladac.
+concurrency:
+  group: deploy-production
+  cancel-in-progress: false
+
+jobs:
+  deploy:
+    runs-on: [self-hosted, Linux]
+    timeout-minutes: 30
+    steps:
+      - name: Pobranie kodu
+        uses: actions/checkout@v4
+
+      # Kopiuje kod do trwalego katalogu DEPLOY_PATH (zmienna repozytorium).
+      # Plik .env lezy w DEPLOY_PATH, a w repo go nie ma, wiec nie jest nadpisywany.
+      - name: Synchronizacja kodu do DEPLOY_PATH
+        env:
+          DEPLOY_PATH: ${{ vars.DEPLOY_PATH }}
+        run: |
+          set -euo pipefail
+          mkdir -p "$DEPLOY_PATH"
+          tar -C "$GITHUB_WORKSPACE" --exclude=./.git -cf - . | tar -C "$DEPLOY_PATH" -xf -
+
+      # Haslo bazy jest zachowywane z poprzedniego .env (albo losowane przy pierwszym
+      # wdrozeniu): zmiana hasla po utworzeniu bazy rozjechalaby sie z wolumenem pgdata.
+      - name: Zapis .env
+        env:
+          DEPLOY_PATH: ${{ vars.DEPLOY_PATH }}
+        run: |
+          set -euo pipefail
+          umask 077
+          cd "$DEPLOY_PATH"
+          existing() {
+            [ -f .env ] && grep -E "^$1=" .env | tail -n1 | cut -d= -f2- || true
+          }
+          DB_PASSWORD="$(existing POSTGRES_PASSWORD)"
+          [ -n "$DB_PASSWORD" ] || DB_PASSWORD="$(openssl rand -hex 24)"
+          {
+            echo "# Generowane przez workflow deploy.yml"
+            echo "POSTGRES_USER=aq"
+            echo "POSTGRES_PASSWORD=$DB_PASSWORD"
+            echo "POSTGRES_DB=aq"
+            echo "POSTGRES_PORT=5432"
+          } > .env.new
+          mv .env.new .env
+
+      # Tylko docker-compose.yml (bez override z podmontowanym kodem); obrazy budowane lokalnie.
+      - name: Wdrozenie
+        env:
+          DEPLOY_PATH: ${{ vars.DEPLOY_PATH }}
+        run: |
+          set -euo pipefail
+          cd "$DEPLOY_PATH"
+          docker compose -f docker-compose.yml --profile ml up -d --build --remove-orphans
+          docker compose -f docker-compose.yml --profile ml ps
+          docker image prune -f
