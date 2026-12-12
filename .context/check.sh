@@ -6,7 +6,7 @@ set -euo pipefail
 cd "$(git rev-parse --show-toplevel)"
 
 PLIK=.context/CONTEXT.md
-KOD=(scripts ml_alg db .github 'docker-compose*.yml' .env.example)
+KOD=(scripts ml_alg db mobile .github 'docker-compose*.yml' .env.example)
 
 if [[ "${1:-}" == "--pr" ]]; then
     zmiany=$(git diff --name-only "$2...HEAD" -- "${KOD[@]}")

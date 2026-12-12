@@ -21,7 +21,8 @@ rewarded. Report, sources and code are due before the last class (2 February 202
   (e.g. `service.py` panel HTML, `"Wrocław"` as a data value). READMEs use full Polish.
 - Commit subjects are prefixed by module, e.g. `ml_alg: ...`. Work lands through PRs to `main`.
 - Remote repo: `MK396` on GitHub.
-- No tests, linter config or pinned dependency versions. The only CI is the context check.
+- Python has no tests, linter config or pinned versions; `mobile/` has its own tests and lints.
+  The only CI is the context check.
 - A PR that changes code must also change this file, or carry `[no-context]` in its title.
 
 ## 3. Layout
@@ -35,6 +36,7 @@ rewarded. Report, sources and code are due before the last class (2 February 202
 | `db/siatka.sql` | builds `grid_points` (500 m grid); **manual**, needs stations and `city_boundary` |
 | `scripts/` | data module: collector, ingest jobs, map and API preview tools |
 | `ml_alg/` | ML/algorithm module: routing, sensor QC, forecast, HTTP service |
+| `mobile/` | Flutter app prototype on mock data (section 12) |
 | `README.md`, `ml_alg/README.md` | user-facing docs of the two modules (Polish) |
 | `docs/` | course spec PDF (tracked although `.gitignore` has `*.pdf`) |
 | `output/` | generated maps and reports, gitignored |
@@ -198,9 +200,32 @@ Written in Polish in LaTeX on Overleaf, outside this repo. Reviewed from a sourc
 
 - Covered: architecture and data model, environmental data module, ML module.
 - Differs from the code: describes pgRouting, `osm2pgrouting`, `nodes`/`roads` tables, traffic data,
-  a separate backend API, a frontend and cloud deployment, none of which are on `main`; the ERD shows
+  a separate backend API, a frontend and cloud deployment, none of which are on `main`
+  (the only client is the mock mobile prototype, section 12); the ERD shows
   a foreign key on `grid_pm.grid_id` that the SQL does not have.
 - To check: conclusions about spatial accuracy and forecast gain against their own tables; the
   results table omits the blend model; the background drop after QC exclusion is not mentioned.
 - Still needed for the final report (course spec): task list per author, introduction, literature
   review, problem definition, scope, test plan and results, conclusions.
+
+## 12. Mobile app prototype (`mobile/`)
+
+Flutter (written with 3.50.1; Material comes from the `material_ui` package), `flutter_map` and
+`latlong2`. Targets Android, iOS, Linux. One screen, Polish UI: map with PM2.5 layer, A-to-B route,
+loop, comparison table, 24 h forecast bars. **All data is mocked**; only map tiles use the network.
+
+| File | Role |
+|---|---|
+| `lib/main.dart` | app root, injects the API |
+| `lib/mock_api.dart` | `RunApi` interface, models, `MockApi` (invented values, routes ignore streets) |
+| `lib/home_page.dart` | the screen |
+| `lib/heatmap.dart` | PM2.5 layer, bilinear interpolation over a regular lat/lon grid |
+| `test/widget_test.dart` | interpolation; mock loop length; A-to-B and loop screen smoke test |
+
+To connect the real service, add an HTTP implementation of `RunApi` and error and loading states.
+The heatmap needs a regular lat/lon grid (`PmGrid`); the backend grid is regular in EPSG:2180 and
+clipped to the city, so it must be resampled first.
+The `ml_alg` port is bound to `127.0.0.1`, so a physical phone cannot reach it as configured.
+
+Run from `mobile/`: `flutter run -d linux`, `flutter test`, `flutter analyze`. Android and iOS
+builds have not been tried.
