@@ -1,0 +1,21 @@
+name: Context
+
+on:
+  pull_request:
+    types: [opened, synchronize, reopened, edited]
+
+permissions:
+  contents: read
+
+jobs:
+  context:
+    name: Aktualnosc CONTEXT.md
+    if: ${{ !contains(github.event.pull_request.title, '[no-context]') }}
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          fetch-depth: 0
+      - run: .context/check.sh --pr "$BASE_SHA"
+        env:
+          BASE_SHA: ${{ github.event.pull_request.base.sha }}
