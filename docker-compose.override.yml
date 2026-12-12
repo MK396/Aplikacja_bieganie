@@ -1,0 +1,7 @@
+# Nadpisania tylko dla developmentu - `docker compose` wczytuje ten plik automatycznie.
+# Kod ml_alg jest podmontowany z dysku, wiec zmiana .py wymaga tylko restartu kontenera
+# (docker compose --profile ml restart ml_alg), bez przebudowy obrazu.
+services:
+  ml_alg:
+    volumes:
+      - ./ml_alg:/app
