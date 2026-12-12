@@ -19,11 +19,11 @@ narwhals==2.30.0
     # via scikit-learn
 networkx==3.7
     # via
-    #   -r ml_alg/requirements.in
+    #   -r requirements.in
     #   osmnx
 numpy==2.5.5
     # via
-    #   -r ml_alg/requirements.in
+    #   -r requirements.in
     #   geopandas
     #   osmnx
     #   pandas
@@ -32,7 +32,7 @@ numpy==2.5.5
     #   scipy
     #   shapely
 osmnx==2.2.0
-    # via -r ml_alg/requirements.in
+    # via -r requirements.in
 packaging==26.4
     # via
     #   geopandas
@@ -42,7 +42,7 @@ pandas==3.1.2
     #   geopandas
     #   osmnx
 psycopg==3.3.10
-    # via -r ml_alg/requirements.in
+    # via -r requirements.in
 psycopg-binary==3.3.10
     # via psycopg
 pyogrio==0.13.0
@@ -53,15 +53,15 @@ python-dateutil==4.0.0
     # via pandas
 requests==2.34.2
     # via osmnx
-scikit-learn==1.9.1
-    # via -r ml_alg/requirements.in
+scikit-learn==1.10.0
+    # via -r requirements.in
 scipy==1.18.1
     # via
-    #   -r ml_alg/requirements.in
+    #   -r requirements.in
     #   scikit-learn
 shapely==2.2.0
     # via
-    #   -r ml_alg/requirements.in
+    #   -r requirements.in
     #   geopandas
     #   osmnx
 threadpoolctl==3.8.0
