@@ -16,7 +16,7 @@ jobs:
     name: Lint (ruff)
     runs-on: ubuntu-latest
     steps:
-      - uses: actions/checkout@v4
+      - uses: actions/checkout@v7
       - uses: actions/setup-python@v7
         with:
           python-version: "3.12"
@@ -33,7 +33,7 @@ jobs:
       POSTGRES_PASSWORD: ci-only-password
       POSTGRES_DB: aq
     steps:
-      - uses: actions/checkout@v4
+      - uses: actions/checkout@v7
 
       # Baza startuje tak jak u nas: z docker-compose.yml i skryptami db/init/
       - name: Start PostGIS (docker compose)
@@ -82,7 +82,7 @@ jobs:
             context: ml_alg
             smoke: python -c "import service, ml_model, mapa_tras"
     steps:
-      - uses: actions/checkout@v4
+      - uses: actions/checkout@v7
 
       - name: Nazwa obrazu
         id: meta
