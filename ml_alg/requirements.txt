@@ -53,7 +53,7 @@ python-dateutil==4.0.0
     # via pandas
 requests==2.34.2
     # via osmnx
-scikit-learn==1.9.1
+scikit-learn==1.10.0
     # via -r ml_alg/requirements.in
 scipy==1.18.1
     # via
