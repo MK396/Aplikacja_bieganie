@@ -98,6 +98,9 @@ jobs:
             [ "$(sql 'SELECT count(*) FROM stations')" != 0 ] \
               || { echo "Brak stacji w bazie - kolektor nic nie zapisal"; exit 1; }
             $DC exec -T db psql -v ON_ERROR_STOP=1 -U "$POSTGRES_USER" -d "$POSTGRES_DB" < db/siatka.sql
+            # siatka.sql czysci grid_pm, a ml_alg nie startuje na pustej tabeli: przelicz ja
+            # od razu, zamiast czekac do 15 min na kolektor.
+            sql "SELECT refresh_grid_pm()" > /dev/null
             # ml_alg wpadl w petle restartow: wystartuj go od razu, bez czekania na backoff
             $DC restart ml_alg
           fi
