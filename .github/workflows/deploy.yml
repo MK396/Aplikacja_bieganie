@@ -64,3 +64,40 @@ jobs:
           docker compose -f docker-compose.yml --profile ml up -d --build --remove-orphans
           docker compose -f docker-compose.yml --profile ml ps
           docker image prune -f
+
+      # Jednorazowa inicjalizacja nowej bazy: granica miasta i siatka punktow. Bez nich
+      # ml_alg konczy sie bledem (brak tabeli grid_points) i restartuje w kolko.
+      # Kazdy krok wykonuje sie tylko, gdy jego tabela jest pusta lub nie istnieje:
+      # siatka.sql kasuje grid_pm, wiec nie moze lecic przy kazdym wdrozeniu.
+      - name: Inicjalizacja granicy i siatki
+        env:
+          DEPLOY_PATH: ${{ vars.DEPLOY_PATH }}
+        run: |
+          set -euo pipefail
+          cd "$DEPLOY_PATH"
+          set -a; . ./.env; set +a
+          DC="docker compose -f docker-compose.yml --profile ml"
+          sql() { $DC exec -T db psql -U "$POSTGRES_USER" -d "$POSTGRES_DB" -tAc "$1"; }
+          # pusta/brakujaca tabela => kod wyjscia 0, w przeciwnym razie 1
+          pusta() {
+            [ "$(sql "SELECT to_regclass('$1') IS NOT NULL")" = t ] || return 0
+            [ "$(sql "SELECT count(*) FROM $1")" = 0 ]
+          }
+
+          if pusta city_boundary; then
+            echo "Pobieranie granicy Wroclawia"
+            $DC exec -T collector python granica_wroclawia.py
+          fi
+
+          if pusta grid_points; then
+            echo "Czekam na pierwsze stacje z kolektora (do 5 min)"
+            for _ in $(seq 60); do
+              [ "$(sql 'SELECT count(*) FROM stations')" != 0 ] && break
+              sleep 5
+            done
+            [ "$(sql 'SELECT count(*) FROM stations')" != 0 ] \
+              || { echo "Brak stacji w bazie - kolektor nic nie zapisal"; exit 1; }
+            $DC exec -T db psql -v ON_ERROR_STOP=1 -U "$POSTGRES_USER" -d "$POSTGRES_DB" < db/siatka.sql
+            # ml_alg wpadl w petle restartow: wystartuj go od razu, bez czekania na backoff
+            $DC restart ml_alg
+          fi
