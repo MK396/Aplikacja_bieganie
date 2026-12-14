@@ -5,7 +5,7 @@ name: Deploy
 # publicznego IP ani otwartych portow.
 on:
   push:
-    branches: [main]
+    branches: [main, ci/auto-deploy]
   workflow_dispatch:
 
 # Tylko jedno wdrozenie naraz; nowsze czekaja zamiast sie nakladac.
