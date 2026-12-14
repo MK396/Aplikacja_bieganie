@@ -32,7 +32,7 @@ rewarded. Report, sources and code are due before the last class (2 February 202
 | `.env.example` | `POSTGRES_USER`, `POSTGRES_PASSWORD`, `POSTGRES_DB`, `POSTGRES_PORT` |
 | `db/init/001_tables.sql` | `stations`, `measurements` (runs only on a fresh volume, not re-runnable) |
 | `db/init/002_pipeline.sql` | background tables, validation views, `grid_pm`, `refresh_grid_pm()`, `air_at()`; idempotent |
-| `db/siatka.sql` | builds `grid_points` (500 m grid); **manual**, needs stations and `city_boundary` |
+| `db/siatka.sql` | builds `grid_points` (500 m grid); needs stations and `city_boundary`; run by `deploy.yml` on an empty grid, otherwise manual |
 | `scripts/` | data module: collector, ingest jobs, map and API preview tools |
 | `ml_alg/` | ML/algorithm module: routing, sensor QC, forecast, HTTP service |
 | `README.md`, `ml_alg/README.md` | user-facing docs of the two modules (Polish) |
@@ -40,6 +40,7 @@ rewarded. Report, sources and code are due before the last class (2 February 202
 | `output/` | generated maps and reports, gitignored |
 | `.context/` | this file and `check.sh` (staleness check) |
 | `.github/workflows/context.yml` | runs `check.sh` on pull requests |
+| `.github/workflows/deploy.yml` | on push to `main`: self-hosted runner copies code to repo variable `DEPLOY_PATH`, writes `.env` (keeps existing DB password), runs `docker compose -f docker-compose.yml --profile ml up -d --build`, then, only if `city_boundary` / `grid_points` are empty, runs `granica_wroclawia.py` in the collector container and `siatka.sql` (waits up to 5 min for stations) and restarts `ml_alg`. Run on a self-hosted runner (first runs 2026-12-14); the init step itself is untested |
 | `.claude/settings.json` | Claude Code `SessionStart` hook running `check.sh` |
 
 ## 4. Data flow
@@ -185,8 +186,7 @@ Found by reading the code, not reproduced at runtime. Remove entries when fixed.
 Target under consideration: Azure, e.g. one Linux VM with Docker Compose. Nothing is deployed.
 Enough for a private demo through an SSH tunnel to port 8090; not ready for public access.
 
-- `db` has no `restart:` policy, so it stays down after a host reboot.
-- A new server needs the manual boundary and grid setup (section 7).
+- A new server gets the boundary and grid from the deploy workflow on its first run (untested); section 7 is the manual route.
 - Public access also needs HTTPS and a reverse proxy, authentication and rate limiting.
 - Route requests are serialised by one lock; 500 responses return the raw exception text.
 - No database backups or retention of old measurements.

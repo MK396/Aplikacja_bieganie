@@ -7,12 +7,13 @@ services:
   db:
     image: postgis/postgis:16-3.4
     container_name: aq_db
+    restart: always
     environment:
       POSTGRES_USER: ${POSTGRES_USER}
       POSTGRES_PASSWORD: ${POSTGRES_PASSWORD}
       POSTGRES_DB: ${POSTGRES_DB}
     ports:
-      - "127.0.0.1:${POSTGRES_PORT:-5432}:5432"
+      - "0.0.0.0:${POSTGRES_PORT:-5432}:5432"
     volumes:
       - pgdata:/var/lib/postgresql/data
       - ./db/init:/docker-entrypoint-initdb.d:ro
@@ -35,7 +36,7 @@ services:
       POSTGRES_USER: ${POSTGRES_USER}
       POSTGRES_PASSWORD: ${POSTGRES_PASSWORD}
       POSTGRES_DB: ${POSTGRES_DB}
-    restart: unless-stopped
+    restart: always
 
   # Modul ML/Alg: mikroserwis routingu i prognozy PM2.5 (uruchamiany profilem "ml")
   ml_alg:
@@ -47,7 +48,7 @@ services:
       db:
         condition: service_healthy
     ports:
-      - "127.0.0.1:${ML_ALG_PORT:-8090}:8090"
+      - "0.0.0.0:${ML_ALG_PORT:-8090}:8090"
     environment:
       POSTGRES_HOST: db
       POSTGRES_PORT: "5432"
@@ -58,7 +59,7 @@ services:
     volumes:
       - ml_cache:/cache
       - ./output:/output
-    restart: unless-stopped
+    restart: always
 
 volumes:
   pgdata:
